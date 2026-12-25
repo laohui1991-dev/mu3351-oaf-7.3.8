@@ -1,0 +1,74 @@
+name: Build MU300 oaf.ko (Linux 7.3.8 aarch64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-oaf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM64 cross-compile toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            xz-utils curl kmod ca-certificates
+
+      - name: Fetch and prepare Linux 7.3.8 kernel headers with exact MU300 config
+        run: |
+          set -e
+          curl -fSL -o linux-7.3.8.tar.xz https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
+          tar -xJf linux-7.3.8.tar.xz
+          zcat config-7.3.8.gz > linux-7.3.8/.config
+          # Ensure no BTF/pahole dependency while preserving exact runtime ABI & vermagic
+          ./linux-7.3.8/scripts/config --file linux-7.3.8/.config --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES || true
+          make -C linux-7.3.8 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -C linux-7.3.8 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" modules_prepare
+
+      - name: Build oaf.ko for Linux 7.3.8
+        run: |
+          set -e
+          rm -rf oaf-src
+          tar -xzf oaf-src.tar.gz
+          make -C linux-7.3.8 M="$PWD/oaf-src" \
+            ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            KCFLAGS="-Wno-error" \
+            modules
+          ls -lh oaf-src/oaf.ko
+
+      - name: Verify vermagic and collect symbol list
+        run: |
+          set -e
+          mkdir -p out
+          cp oaf-src/oaf.ko out/oaf.ko
+          modinfo out/oaf.ko | tee out/modinfo.txt
+          aarch64-linux-gnu-nm -u out/oaf.ko | awk '{print $2}' | sort -u > out/oaf-symbols.txt
+          echo "=== Undefined symbols ($(wc -l < out/oaf-symbols.txt)) ==="
+          cat out/oaf-symbols.txt
+          VM=$(modinfo -F vermagic out/oaf.ko | sed 's/[[:space:]]*$//')
+          echo "Detected vermagic: [$VM]"
+          if [ "$VM" != "7.3.8 SMP preempt mod_unload aarch64" ]; then
+            echo "ERROR: vermagic mismatch! Expected '7.3.8 SMP preempt mod_unload aarch64', got '$VM'"
+            exit 1
+          fi
+          sha256sum out/oaf.ko | tee out/SHA256SUMS.txt
+
+      - name: Upload oaf.ko artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mu300-oaf-ko-7.3.8
+          path: |
+            out/oaf.ko
+            out/modinfo.txt
+            out/oaf-symbols.txt
+            out/SHA256SUMS.txt
+          retention-days: 30
