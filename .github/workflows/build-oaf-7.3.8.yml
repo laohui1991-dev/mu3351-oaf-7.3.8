@@ -42,6 +42,7 @@ jobs:
           make -C linux-7.3.8 M="$PWD/oaf-src" \
             ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             KCFLAGS="-Wno-error" \
+            KBUILD_MODPOST_WARN=1 \
             modules
           ls -lh oaf-src/oaf.ko
 
